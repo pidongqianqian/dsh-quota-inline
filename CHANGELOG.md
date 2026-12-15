@@ -6,6 +6,22 @@ Notable changes, newest first. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] — 2026-12-15
+
+### Fixed
+
+- Manual refresh shows its state (loading, updated, failed) and a stale response
+  can no longer overwrite a newer one.
+- The reading menu's window entries now point at the window named on the menu;
+  before, selecting 本周 could show 本月.
+
+### Changed
+
+- The three Host routes declare `auth: 'required'`, so DSH route admission (a
+  live Peer) guards them explicitly; the manifest declares
+  `engines.dsh >= 0.2.3` to match.
+
+
 ## [0.1.1] — 2026-11-23
 
 ### Changed
