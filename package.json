@@ -60,6 +60,7 @@
     "pack:check": "node tools/pack-check.mjs"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": ">=0.2.3"
   }
 }

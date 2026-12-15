@@ -27,7 +27,7 @@ dsh plugin --profile desktop add dsh-quota-inline
 
 Restart DeepSeek Harness once after installing (or reload the window) so the Host half and the client bundle both load.
 
-Requires **DeepSeek Harness 0.2.2-rc.3 or newer**.
+Requires **DeepSeek Harness 0.2.3 or newer** (the plugin routes use DSH route admission).
 
 ## Settings
 

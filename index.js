@@ -559,6 +559,7 @@ export function apply(ctx) {
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: `${API}status`,
+    auth: 'required',
     handler: async (req, res) => {
       if (req.method !== 'GET') return json(res, 405, { error: 'method-not-allowed' })
       try {
@@ -577,6 +578,7 @@ export function apply(ctx) {
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: `${API}settings`,
+    auth: 'required',
     handler: async (req, res) => {
       try {
         if (req.method === 'GET') {
@@ -602,6 +604,7 @@ export function apply(ctx) {
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: `${API}probe`,
+    auth: 'required',
     handler: async (req, res) => {
       if (req.method !== 'POST') return json(res, 405, { error: 'method-not-allowed' })
       try {

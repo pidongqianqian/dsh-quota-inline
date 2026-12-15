@@ -520,3 +520,32 @@ test('manual refresh forces a new request and exposes progress, success and fail
     effects.forEach((entry) => entry?.cleanup?.())
   }
 })
+
+test('host routes declare DSH route admission and the manifest declares the engine', async () => {
+  const { apply } = await import('../index.js')
+  const routes = []
+  const ctx = {
+    get(name) {
+      if (name === 'webServer') {
+        return {
+          register(route) { routes.push(route); return () => {} },
+          getOrigin() { return 'http://127.0.0.1:1' },
+        }
+      }
+      if (name === 'credentials') return { resolve: async () => undefined }
+      return undefined
+    },
+    effect(callback) { callback(); return () => {} },
+    on() { return () => {} },
+    logger: { info() {} },
+  }
+  apply(ctx)
+  assert.deepEqual(routes.map((route) => route.path).sort(), [
+    '/dsh-quota-inline/api/probe',
+    '/dsh-quota-inline/api/settings',
+    '/dsh-quota-inline/api/status',
+  ])
+  for (const route of routes) assert.equal(route.auth, 'required')
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  assert.equal(manifest.engines.dsh, '>=0.2.3')
+})
