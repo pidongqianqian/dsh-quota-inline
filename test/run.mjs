@@ -319,9 +319,17 @@ test('readingFor falls back to the balance when no window exists', () => {
   assert.equal(reading.text, '余额 $0.75')
 })
 
+test('every menu choice displays the reading named on that menu item', () => {
+  for (const fixture of [readings, [readings[1], readings[0], readings[2]]]) {
+    for (const option of pureHelpers.menuOptions(fixture, 'left', zh, 'zh').filter((entry) => /^(amount|window):/.test(entry.value))) {
+      assert.equal(pureHelpers.readingFor(fixture, option.value, 'left', zh, 'zh').text, option.label)
+    }
+  }
+})
+
 test('menuOptions lists auto, balances, windows, then both', () => {
   const values = pureHelpers.menuOptions(readings, 'left', zh, 'zh').map((option) => option.value)
-  assert.deepEqual(values, ['auto', 'amount:0', 'window:1', 'window:2', 'both'])
+  assert.deepEqual(values, ['auto', 'amount:0', 'window:0', 'window:1', 'both'])
   const labels = pureHelpers.menuOptions(readings, 'left', zh, 'zh').map((option) => option.label)
   assert.equal(labels[0], 'menuAuto')
   assert.equal(labels[1], '余额 $0.75')
@@ -445,4 +453,70 @@ test('a provider draft round-trips through the template shape', () => {
   assert.equal(back.providerIds, 'my-chat-gpt-account, my-*')
   assert.equal(back.windows.split('\n').length, 2)
   assert.equal(back.timeoutMs, 5000)
+})
+
+
+test('manual refresh forces a new request and exposes progress, success and failure', async () => {
+  const slots = []
+  let cursor = 0
+  let queued = []
+  const states = []
+  const refs = []
+  const effects = []
+  const depsEqual = (a, b) => a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+  const useState = (initial) => {
+    const i = cursor++
+    if (!(i in states)) states[i] = initial
+    return [states[i], (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next }]
+  }
+  const useRef = (initial) => {
+    const i = cursor++
+    return refs[i] || (refs[i] = { current: initial })
+  }
+  const useEffect = (fn, deps) => {
+    const i = cursor++
+    if (!depsEqual(effects[i]?.deps, deps)) queued.push(() => {
+      effects[i]?.cleanup?.()
+      effects[i] = { deps, cleanup: fn() }
+    })
+  }
+  const requests = []
+  const api = (path) => new Promise((resolve, reject) => requests.push({ path, resolve, reject }))
+  const useReading = new Function('useState', 'useRef', 'useEffect', 'useCallback', 'api', 'document',
+    extractClientFunction(clientSource, 'useReading') + '\nreturn useReading',
+  )(useState, useRef, useEffect, (fn) => fn, api, {
+    visibilityState: 'visible', addEventListener() {}, removeEventListener() {},
+  })
+  const render = () => {
+    cursor = 0
+    const value = useReading({ provider: 'relay', model: 'model' }, 60)
+    const batch = queued; queued = []; batch.forEach((fn) => fn())
+    return value
+  }
+  const flush = async () => { await Promise.resolve(); await Promise.resolve() }
+  try {
+    render()
+    requests[0].resolve({ provider: 'relay', status: 'ok', items: [{ label: 'Balance', amount: '9' }] })
+    await flush()
+    const initial = render()
+    initial.reload()
+    render()
+    const pending = render()
+    assert.equal(requests.length, 2, 'the refresh starts another request')
+    assert.match(requests[1].path, /refresh=1/, 'manual refresh bypasses the Host cache')
+    assert.equal(pending.refreshPhase, 'loading', 'the user can see that a refresh is pending')
+    requests[1].resolve({ provider: 'relay', status: 'ok', items: [{ label: 'Balance', amount: '8' }] })
+    await flush()
+    const success = render()
+    assert.equal(success.state.items[0].amount, '8')
+    assert.equal(success.refreshPhase, 'success')
+    success.reload(); render()
+    requests[2].reject(new Error('network unavailable'))
+    await flush()
+    const failed = render()
+    assert.equal(failed.refreshPhase, 'error')
+    assert.equal(failed.cached.items[0].amount, '8', 'the last successful value survives failure')
+  } finally {
+    effects.forEach((entry) => entry?.cleanup?.())
+  }
 })

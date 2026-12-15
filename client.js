@@ -33,6 +33,9 @@ window.__ModuleLoader__.load({
         menuAuto: '自动（最紧张的窗口）',
         menuBoth: '余额 + 百分比',
         menuRefresh: '刷新',
+        refreshing: '刷新中…',
+        refreshed: '已刷新',
+        refreshFailed: '刷新失败',
         globalTitle: '全局',
         builtinTitle: '内置查询',
         builtinAccount: '钱包余额 + 赠金',
@@ -100,6 +103,9 @@ window.__ModuleLoader__.load({
         menuAuto: 'Auto (tightest window)',
         menuBoth: 'Balance + percent',
         menuRefresh: 'Refresh',
+        refreshing: 'Refreshing…',
+        refreshed: 'Updated',
+        refreshFailed: 'Refresh failed',
         globalTitle: 'General',
         builtinTitle: 'Built-in probes',
         builtinAccount: 'Wallet + bonus',
@@ -298,6 +304,7 @@ window.__ModuleLoader__.load({
       const model = selection?.model || ''
       const [state, setState] = useState({ status: 'loading' })
       const [tick, setTick] = useState(0)
+      const [refreshPhase, setRefreshPhase] = useState('idle')
       const lastGood = useRef(null)
 
       useEffect(() => {
@@ -308,23 +315,35 @@ window.__ModuleLoader__.load({
         let disposed = false
         let controller
         let timer
+        let feedbackTimer
+        setRefreshPhase('idle')
         const interval = Math.min(3600, Math.max(10, Number(refreshSeconds) || 60)) * 1000
         const load = async (force) => {
+          if (feedbackTimer) clearTimeout(feedbackTimer)
+          if (timer) clearTimeout(timer)
           if (controller) controller.abort()
-          controller = new AbortController()
+          const requestController = new AbortController()
+          controller = requestController
+          const manual = force && tick > 0
+          if (manual) setRefreshPhase('loading')
           try {
             const query = new URLSearchParams({ provider })
             if (model) query.set('model', model)
             if (force) query.set('refresh', '1')
-            const payload = await api(`status?${query.toString()}`, { signal: controller.signal })
-            if (disposed) return
+            const payload = await api(`status?${query.toString()}`, { signal: requestController.signal })
+            if (disposed || controller !== requestController) return
             if (payload && payload.status === 'ok' && payload.provider === provider) lastGood.current = payload
             setState(payload && typeof payload === 'object' ? payload : { status: 'error' })
+            if (manual) {
+              setRefreshPhase(payload?.status === 'ok' ? 'success' : 'error')
+              if (payload?.status === 'ok') feedbackTimer = setTimeout(() => setRefreshPhase('idle'), 2500)
+            } else if (payload?.status === 'ok') setRefreshPhase('idle')
           } catch (error) {
-            if (disposed || error?.name === 'AbortError') return
+            if (disposed || controller !== requestController || error?.name === 'AbortError') return
+            if (manual) setRefreshPhase('error')
             setState({ status: 'error', message: error?.message || String(error), provider })
           } finally {
-            if (!disposed) timer = setTimeout(() => load(false), interval)
+            if (!disposed && controller === requestController) timer = setTimeout(() => load(false), interval)
           }
         }
         void load(true)
@@ -336,11 +355,12 @@ window.__ModuleLoader__.load({
           disposed = true
           if (controller) controller.abort()
           if (timer) clearTimeout(timer)
+          if (feedbackTimer) clearTimeout(feedbackTimer)
           document.removeEventListener('visibilitychange', onVisibility)
         }
       }, [provider, model, refreshSeconds, tick])
 
-      return { state, cached: lastGood.current, reload: useCallback(() => setTick((value) => value + 1), []) }
+      return { state, refreshPhase, cached: lastGood.current, reload: useCallback(() => setTick((value) => value + 1), []) }
     }
 
     function symbolFor(currency) {
@@ -465,12 +485,12 @@ window.__ModuleLoader__.load({
     /** Menu entries for the current reading set, in reading order. */
     function menuOptions(items, limitMode, t, lang) {
       const options = [{ value: 'auto', label: t('menuAuto') }]
-      items.forEach((item, index) => {
+      items.filter((item) => typeof item.percent !== 'number').forEach((item, index) => {
         if (typeof item.percent !== 'number') {
           options.push({ value: `amount:${index}`, label: badgeText(item, limitMode, t, lang) })
         }
       })
-      items.forEach((item, index) => {
+      items.filter((item) => typeof item.percent === 'number').forEach((item, index) => {
         if (typeof item.percent === 'number') {
           options.push({ value: `window:${index}`, label: badgeText(item, limitMode, t, lang) })
         }
@@ -616,14 +636,21 @@ window.__ModuleLoader__.load({
       const settings = useSettings()
       const { lang, t } = useStrings(ctx)
       const selection = useModelSelection(ctx, props.sessionId)
-      const { state, cached, reload } = useReading(selection, settings.refreshSeconds)
+      const { state, cached, reload, refreshPhase } = useReading(selection, settings.refreshSeconds)
       const [hover, setHover] = useState(false)
       const [focused, setFocused] = useState(false)
       const [menuOpen, setMenuOpen] = useState(false)
+      const [pendingDisplay, setPendingDisplay] = useState({})
+      const [saveError, setSaveError] = useState('')
       const anchor = useRef(null)
+      useEffect(() => {
+        setPendingDisplay((current) => Object.fromEntries(Object.entries(current).filter(
+          ([id, value]) => value !== (settings.display?.[id] ?? 'auto'),
+        )))
+      }, [settings.display])
 
       const provider = selection?.provider || ''
-      const stored = (settings.display && settings.display[provider]) || 'auto'
+      const stored = pendingDisplay[provider] ?? settings.display?.[provider] ?? 'auto'
       const fresh = state && state.status === 'ok' && state.provider === provider ? state : null
       const fallback = !fresh && cached && cached.provider === provider ? cached : null
       const view = fresh || fallback
@@ -642,6 +669,8 @@ window.__ModuleLoader__.load({
 
       const choose = async (value) => {
         setMenuOpen(false)
+        setSaveError('')
+        setPendingDisplay((current) => ({ ...current, [provider]: value }))
         const display = { ...(settings.display || {}) }
         if (value === 'auto') delete display[provider]
         else display[provider] = value
@@ -658,7 +687,8 @@ window.__ModuleLoader__.load({
           })
           window.dispatchEvent(new CustomEvent(SETTINGS_EVENT))
         } catch {
-          void reload()
+          setPendingDisplay((current) => { const next = { ...current }; delete next[provider]; return next })
+          setSaveError(t('saveFailed'))
         }
       }
 
@@ -672,6 +702,7 @@ window.__ModuleLoader__.load({
             type: 'button',
             'aria-haspopup': 'menu',
             'aria-expanded': menuOpen,
+            'aria-busy': refreshPhase === 'loading',
             style: {
               ...badgeStyle,
               background: hover || focused || menuOpen ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
@@ -691,6 +722,10 @@ window.__ModuleLoader__.load({
           },
           severity ? h('span', { key: 'severity', style: { ...dotStyle, background: severity } }) : null,
           reading.text,
+          h('span', { role: 'status', 'aria-live': 'polite', style: { fontSize: '11px' } },
+            saveError || (refreshPhase === 'loading' ? t('refreshing')
+              : refreshPhase === 'success' ? t('refreshed')
+                : refreshPhase === 'error' ? t('refreshFailed') : '')),
         ),
         menuOpen
           ? h(ReadingMenu, {
